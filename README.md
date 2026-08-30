@@ -108,11 +108,30 @@ Valid roles: `requestor`, `checked`, `verified`, `pm`, `hoops`, `entered`,
 - The activity log is an append-only table — `update` and `delete` are blocked
   by database rules, not just convention.
 
+## Attachments
+
+Two private Supabase Storage buckets hold attachments:
+
+| Bucket | Holds | Limits |
+|---|---|---|
+| `invoice-documents` | Supporting documents (spec §9) | 10 MB, any type |
+| `signatures` | Signed PDFs per approval step (spec §8) | 2 MB, PDF only |
+
+Neither is public. The browser never talks to storage directly — uploads go
+through server actions that check whose turn it is, and download links are
+short-lived signed URLs minted when the invoice page renders. Every stage in
+the chain can see the attachments, not just whoever uploaded them.
+
+Signatures are optional and do not block Submit, matching the prototype;
+§8 leaves "should this be mandatory?" open as a business decision.
+
+Run `node scripts/check-storage.mjs` to verify both buckets round-trip
+correctly and that private objects reject unsigned access.
+
 ## Still to do
 
-- **Document and signature upload.** The tables and storage paths exist; the
-  upload UI and Supabase Storage bucket are not wired up yet.
 - **Entra ID / SSO.** Supabase supports Azure AD on paid plans (spec §18).
+- **Restricted sign-up.** Any email address can currently create an account.
 - **Two ambiguous rules** flagged in the spec are implemented as the most
   literal reading and marked in code — confirm both with the business owner:
   - Liquidation "Received the amount of" formula (`src/lib/totals.ts`)

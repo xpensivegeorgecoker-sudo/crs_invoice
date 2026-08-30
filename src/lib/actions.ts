@@ -12,6 +12,7 @@ import {
   referenceOps, defaultAccountingPeriod, isoDate,
 } from "./fiscal";
 import { invoiceTotal, money, type Line } from "./totals";
+import { DOCS_BUCKET, SIG_BUCKET } from "./storage";
 
 type Result = { ok: true; id?: string } | { ok: false; error: string };
 
@@ -428,6 +429,171 @@ export async function sendPaymentAdvice(id: string, note: string): Promise<Resul
   await log(id, user, "Payment advice sent", `${to.filter(Boolean).length} recipient(s)`);
 
   revalidatePath(`/invoices/${id}`);
+  return { ok: true };
+}
+
+// ------------------------------------------------ documents & signatures
+//
+// Spec sections 8 and 9. Both buckets are private: the browser never touches
+// storage directly. Uploads and download links go through these actions, which
+// enforce the same workflow rules as the rest of the chain.
+
+const MAX_DOC_BYTES = 10 * 1024 * 1024;
+const MAX_SIG_BYTES = 2 * 1024 * 1024;
+
+/** Strip anything that could escape the bucket prefix or confuse storage. */
+function safeName(name: string): string {
+  return (name || "file")
+    .replace(/[^\w.\- ]+/g, "_")
+    .replace(/\s+/g, "_")
+    .slice(-120);
+}
+
+/** Requestor attaches supporting documents while the invoice is still open. */
+export async function uploadDocument(invoiceId: string, formData: FormData): Promise<Result> {
+  const user = await requireUser();
+  const db = createAdminClient();
+
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return { ok: false, error: "Choose a file to attach." };
+  }
+  if (file.size > MAX_DOC_BYTES) {
+    return { ok: false, error: "That file is larger than 10 MB. Attach a smaller copy." };
+  }
+
+  const { data: inv } = await db
+    .from("invoices").select("id, state, created_by").eq("id", invoiceId).single();
+  if (!inv) return { ok: false, error: "Invoice not found." };
+
+  const editable = inv.state === "draft" || inv.state === "returned";
+  if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
+    return { ok: false, error: "Documents can only be attached while the invoice is with the requestor." };
+  }
+
+  const path = `${invoiceId}/${crypto.randomUUID()}-${safeName(file.name)}`;
+  const { error: upErr } = await db.storage
+    .from(DOCS_BUCKET)
+    .upload(path, file, { contentType: file.type || "application/octet-stream", upsert: false });
+  if (upErr) return { ok: false, error: upErr.message };
+
+  const { error } = await db.from("invoice_documents").insert({
+    invoice_id: invoiceId,
+    file_name: file.name,
+    storage_path: path,
+    size_bytes: file.size,
+    content_type: file.type || null,
+    uploaded_by: user.id,
+  });
+  if (error) {
+    await db.storage.from(DOCS_BUCKET).remove([path]);
+    return { ok: false, error: error.message };
+  }
+
+  await log(invoiceId, user, "Document attached", file.name);
+  revalidatePath(`/invoices/${invoiceId}`);
+  return { ok: true };
+}
+
+export async function removeDocument(invoiceId: string, documentId: string): Promise<Result> {
+  const user = await requireUser();
+  const db = createAdminClient();
+
+  const { data: doc } = await db
+    .from("invoice_documents").select("id, storage_path, file_name, invoice_id").eq("id", documentId).single();
+  if (!doc || doc.invoice_id !== invoiceId) return { ok: false, error: "Document not found." };
+
+  const { data: inv } = await db
+    .from("invoices").select("state, created_by").eq("id", invoiceId).single();
+  if (!inv) return { ok: false, error: "Invoice not found." };
+
+  const editable = inv.state === "draft" || inv.state === "returned";
+  if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
+    return { ok: false, error: "Documents can only be removed while the invoice is with the requestor." };
+  }
+
+  await db.storage.from(DOCS_BUCKET).remove([doc.storage_path]);
+  await db.from("invoice_documents").delete().eq("id", documentId);
+
+  await log(invoiceId, user, "Document removed", doc.file_name);
+  revalidatePath(`/invoices/${invoiceId}`);
+  return { ok: true };
+}
+
+/**
+ * Attach a signed PDF to one approval step (spec section 8).
+ *
+ * The originator's own signature is stored as a stage row keyed 'requestor',
+ * which sits outside the numbered approval chain.
+ *
+ * The upload stays optional - it does not block Submit, matching the
+ * prototype. Making it mandatory is a business decision still open in the spec.
+ */
+export async function uploadSignature(
+  invoiceId: string,
+  stage: StageKey,
+  formData: FormData
+): Promise<Result> {
+  const user = await requireUser();
+  const db = createAdminClient();
+
+  const file = formData.get("file");
+  if (!(file instanceof File) || file.size === 0) {
+    return { ok: false, error: "Choose a signature PDF." };
+  }
+  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
+    return { ok: false, error: "The signature must be a PDF." };
+  }
+  if (file.size > MAX_SIG_BYTES) {
+    return { ok: false, error: "That PDF is larger than 2 MB. Attach a smaller copy." };
+  }
+
+  const { data: inv } = await db
+    .from("invoices").select("id, type, state, current_stage, created_by").eq("id", invoiceId).single();
+  if (!inv) return { ok: false, error: "Invoice not found." };
+
+  if (stage === "requestor") {
+    const editable = inv.state === "draft" || inv.state === "returned";
+    if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
+      return { ok: false, error: "You can only add your signature before the invoice is submitted." };
+    }
+  } else {
+    const current = TYPES[inv.type as InvoiceType].stages[inv.current_stage];
+    if (inv.state !== "in_review" || current?.key !== stage) {
+      return { ok: false, error: "You can only sign while the invoice is at your stage." };
+    }
+    if (!hasRole(user, stage)) {
+      return { ok: false, error: `Only ${current.label} can sign at this stage.` };
+    }
+  }
+
+  const path = `${invoiceId}/${stage}-${crypto.randomUUID()}.pdf`;
+  const { error: upErr } = await db.storage
+    .from(SIG_BUCKET)
+    .upload(path, file, { contentType: "application/pdf", upsert: false });
+  if (upErr) return { ok: false, error: upErr.message };
+
+  // Replace any signature previously attached to this step.
+  const { data: existing } = await db
+    .from("invoice_stages").select("id, signature_path").eq("invoice_id", invoiceId).eq("stage", stage).maybeSingle();
+
+  if (existing) {
+    if (existing.signature_path) {
+      await db.storage.from(SIG_BUCKET).remove([existing.signature_path]);
+    }
+    await db.from("invoice_stages").update({ signature_path: path }).eq("id", existing.id);
+  } else {
+    await db.from("invoice_stages").insert({
+      invoice_id: invoiceId,
+      stage,
+      stage_order: -1, // originator sits outside the numbered chain
+      state: "awaiting",
+      signature_path: path,
+    });
+  }
+
+  await log(invoiceId, user, "Signature attached", `${stage} - ${file.name}`);
+  revalidatePath(`/invoices/${invoiceId}`);
   return { ok: true };
 }
 

@@ -1,10 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import FileUpload from "./FileUpload";
 
 export default function StageBlock({
   label, names, signed, signerName, signedAt, isTurn, canAct, pending,
-  onSign, onReturn, originatorLabel,
+  onSign, onReturn, onUploadSignature, signatureUrl, originatorLabel,
 }: {
   label: string;
   names: string[];
@@ -16,6 +17,8 @@ export default function StageBlock({
   pending: boolean;
   onSign: (name: string) => void;
   onReturn: (reason: string) => void;
+  onUploadSignature: (formData: FormData) => Promise<{ ok: boolean; error?: string }>;
+  signatureUrl: string | null;
   originatorLabel: string;
 }) {
   const [name, setName] = useState("");
@@ -40,6 +43,16 @@ export default function StageBlock({
         <>
           <p className="font-serif italic text-[19px]">{signerName}</p>
           <p className="text-[11.5px] text-ink-3 num">{signedAt}</p>
+          {signatureUrl && (
+            <a
+              href={signatureUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[12px] text-accent hover:underline"
+            >
+              Signature PDF
+            </a>
+          )}
         </>
       ) : !isTurn ? (
         <p className="text-[12px] text-ink-3">Awaiting earlier stages.</p>
@@ -55,6 +68,25 @@ export default function StageBlock({
               <option key={n} value={n}>{n}</option>
             ))}
           </select>
+
+          {signatureUrl && (
+            <a
+              href={signatureUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[12px] text-accent hover:underline"
+            >
+              Signature PDF attached
+            </a>
+          )}
+
+          {/* Optional, and deliberately does not block Submit (spec section 8). */}
+          <FileUpload
+            label={signatureUrl ? "Replace signature (PDF)" : "Add signature (PDF)"}
+            accept="application/pdf"
+            compact
+            onUpload={onUploadSignature}
+          />
 
           <div className="flex gap-2 flex-wrap no-print">
             <button

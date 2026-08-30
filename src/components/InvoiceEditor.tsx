@@ -12,10 +12,12 @@ import {
 import {
   saveInvoice, submitInvoice, signStage, returnInvoice,
   setFinanceStatus, sendPaymentAdvice,
+  uploadDocument, removeDocument, uploadSignature,
 } from "@/lib/actions";
 import StatusPill from "./StatusPill";
 import PoetTable from "./PoetTable";
 import StageBlock from "./StageBlock";
+import FileUpload from "./FileUpload";
 
 type Master = {
   requestors: { id: number; ext_id: string; name: string; email: string | null; department: string | null }[];
@@ -34,7 +36,7 @@ type StageRow = {
 type LogRow = { id: number; at: string; actor: string; action: string; detail: string | null };
 
 export default function InvoiceEditor({
-  user, invoice, type, lines: initialLines, stages, log, documents, master,
+  user, invoice, type, lines: initialLines, stages, log, documents, signatureUrls, master,
 }: {
   user: { id: string; fullName: string; roles: StageKey[]; isAdmin: boolean };
   invoice: Record<string, any>;
@@ -42,7 +44,8 @@ export default function InvoiceEditor({
   lines: Line[];
   stages: StageRow[];
   log: LogRow[];
-  documents: { id: string; file_name: string; size_bytes: number | null }[];
+  documents: { id: string; file_name: string; size_bytes: number | null; url: string | null }[];
+  signatureUrls: Record<string, string>;
   master: Master;
 }) {
   const cfg = TYPES[type];
@@ -86,6 +89,10 @@ export default function InvoiceEditor({
       balanced: isBalanced(lines),
     };
   }, [lines, type, header.liq_type, header.cash_advance_taken]);
+
+  // The originator's signature lives in a stage row keyed 'requestor'.
+  const requestorSigPath = stages.find((s) => s.stage === "requestor")?.signature_path ?? null;
+  const requestorSigUrl = requestorSigPath ? signatureUrls[requestorSigPath] ?? null : null;
 
   const selectedRequestor = master.requestors.find((r) => r.id === Number(header.requestor_id));
   const selectedEmployee = master.employees.find((e) => e.id === Number(header.employee_id));
@@ -385,21 +392,57 @@ export default function InvoiceEditor({
           config={cfg}
         />
 
-        <div className="px-4 pb-4">
-          <p className="eyebrow mb-2">Attached documents</p>
+        <div className="px-4 pb-4 flex flex-col gap-3">
+          <p className="eyebrow">Attached documents</p>
+
           {documents.length === 0 ? (
             <p className="text-[12.5px] text-ink-3">
-              No documents attached.{" "}
-              {ownerCanEdit && "Upload supporting documents once Supabase Storage is configured."}
+              No documents attached yet.
             </p>
           ) : (
             <ul className="flex flex-wrap gap-2">
               {documents.map((d) => (
-                <li key={d.id} className="text-[12px] bg-surface-2 border border-line rounded-full px-3 py-1">
-                  {d.file_name}
+                <li
+                  key={d.id}
+                  className="flex items-center gap-2 text-[12px] bg-surface-2 border border-line rounded-full pl-3 pr-1.5 py-1"
+                >
+                  {d.url ? (
+                    <a
+                      href={d.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-accent hover:underline"
+                    >
+                      {d.file_name}
+                    </a>
+                  ) : (
+                    <span>{d.file_name}</span>
+                  )}
+                  {d.size_bytes ? (
+                    <span className="text-ink-3 num">{Math.max(1, Math.round(d.size_bytes / 1024))} KB</span>
+                  ) : null}
+                  {ownerCanEdit && (
+                    <button
+                      className="text-ink-3 hover:text-red text-sm leading-none px-1 no-print"
+                      title={`Remove ${d.file_name}`}
+                      disabled={pending}
+                      onClick={() =>
+                        run(() => removeDocument(invoice.id, d.id), "Document removed.")
+                      }
+                    >
+                      ×
+                    </button>
+                  )}
                 </li>
               ))}
             </ul>
+          )}
+
+          {ownerCanEdit && (
+            <FileUpload
+              label="+ Attach document"
+              onUpload={(fd) => uploadDocument(invoice.id, fd)}
+            />
           )}
         </div>
       </section>
@@ -436,6 +479,27 @@ export default function InvoiceEditor({
                     <option key={r.id} value={r.name}>{r.name}</option>
                   ))}
                 </select>
+
+                {requestorSigUrl ? (
+                  <a
+                    href={requestorSigUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[12px] text-accent hover:underline"
+                  >
+                    Signature PDF attached
+                  </a>
+                ) : null}
+
+                {ownerCanEdit && (
+                  <FileUpload
+                    label={requestorSigUrl ? "Replace signature (PDF)" : "Add signature (PDF)"}
+                    accept="application/pdf"
+                    compact
+                    onUpload={(fd) => uploadSignature(invoice.id, "requestor", fd)}
+                  />
+                )}
+
                 <button
                   className="btn no-print"
                   disabled={pending || !ownerCanEdit || !signerName}
@@ -451,7 +515,19 @@ export default function InvoiceEditor({
                 </button>
               </>
             ) : (
-              <p className="font-serif italic text-[19px]">{user.fullName}</p>
+              <>
+                <p className="font-serif italic text-[19px]">{user.fullName}</p>
+                {requestorSigUrl && (
+                  <a
+                    href={requestorSigUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[12px] text-accent hover:underline"
+                  >
+                    Signature PDF
+                  </a>
+                )}
+              </>
             )}
           </div>
 
@@ -478,6 +554,8 @@ export default function InvoiceEditor({
                 onReturn={(reason) =>
                   run(() => returnInvoice(invoice.id, reason), "Returned to the requestor.")
                 }
+                onUploadSignature={(fd) => uploadSignature(invoice.id, stage.key, fd)}
+                signatureUrl={row?.signature_path ? signatureUrls[row.signature_path] ?? null : null}
                 originatorLabel={cfg.originatorLabel}
               />
             );

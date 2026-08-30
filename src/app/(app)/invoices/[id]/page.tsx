@@ -3,6 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { requireUser } from "@/lib/auth";
 import InvoiceEditor from "@/components/InvoiceEditor";
 import type { InvoiceType } from "@/lib/invoice-config";
+import { DOCS_BUCKET, SIG_BUCKET, signedUrls } from "@/lib/storage";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +34,13 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
     (poetLists[row.list_key] ??= []).push(row.value);
   }
 
+  // Short-lived download links, minted per render (spec section 9: every stage
+  // in the chain can see the attachments, not just whoever uploaded them).
+  const [docUrls, sigUrls] = await Promise.all([
+    signedUrls(DOCS_BUCKET, (docs.data ?? []).map((d) => d.storage_path)),
+    signedUrls(SIG_BUCKET, (stages.data ?? []).map((s) => s.signature_path)),
+  ]);
+
   return (
     <InvoiceEditor
       user={{ id: user.id, fullName: user.fullName, roles: user.roles, isAdmin: user.isAdmin }}
@@ -41,7 +49,8 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       lines={lines.data ?? []}
       stages={stages.data ?? []}
       log={logRows.data ?? []}
-      documents={docs.data ?? []}
+      documents={(docs.data ?? []).map((d) => ({ ...d, url: docUrls[d.storage_path] ?? null }))}
+      signatureUrls={sigUrls}
       master={{
         requestors: requestors.data ?? [],
         employees: employees.data ?? [],

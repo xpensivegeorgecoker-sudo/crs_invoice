@@ -18,12 +18,10 @@ const db = createClient(url, process.env.SUPABASE_SERVICE_ROLE_KEY, {
   auth: { persistSession: false },
 });
 
-// A genuine minimal PDF, so the signatures bucket's MIME restriction is tested.
-const pdf = Buffer.from(
-  "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n" +
-    "2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n" +
-    "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\n" +
-    "trailer<</Root 1 0 R>>\n%%EOF\n"
+// A real 1x1 PNG, so the signatures bucket's MIME restriction is tested.
+const png = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
 );
 
 let failures = 0;
@@ -34,7 +32,7 @@ const check = (label, ok, detail = "") => {
 
 for (const [bucket, name, body, type] of [
   ["invoice-documents", `_selftest/${Date.now()}-note.txt`, Buffer.from("supporting document"), "text/plain"],
-  ["signatures", `_selftest/${Date.now()}-sig.pdf`, pdf, "application/pdf"],
+  ["signatures", `_selftest/${Date.now()}-sig.png`, png, "image/png"],
 ]) {
   console.log(`\n${bucket}`);
 
@@ -61,12 +59,17 @@ for (const [bucket, name, body, type] of [
   check("cleanup", !del.error, del.error?.message);
 }
 
-// The signatures bucket should refuse a non-PDF.
+// The signatures bucket should refuse anything that is not an image.
 console.log("\nsignatures MIME restriction");
-const bad = await db.storage
-  .from("signatures")
-  .upload(`_selftest/${Date.now()}-bad.txt`, Buffer.from("not a pdf"), { contentType: "text/plain" });
-check("non-PDF rejected", !!bad.error, bad.error?.message ?? "upload unexpectedly succeeded");
+for (const [type, body, name] of [
+  ["text/plain", Buffer.from("not an image"), "bad.txt"],
+  ["application/pdf", Buffer.from("%PDF-1.4\n%%EOF\n"), "bad.pdf"],
+]) {
+  const bad = await db.storage
+    .from("signatures")
+    .upload(`_selftest/${Date.now()}-${name}`, body, { contentType: type });
+  check(`${type} rejected`, !!bad.error, bad.error?.message ?? "upload unexpectedly succeeded");
+}
 
 console.log(`\n${failures === 0 ? "all checks passed" : `${failures} check(s) failed`}`);
 process.exit(failures === 0 ? 0 : 1);

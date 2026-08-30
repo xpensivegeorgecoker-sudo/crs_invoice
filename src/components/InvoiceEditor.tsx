@@ -18,6 +18,7 @@ import StatusPill from "./StatusPill";
 import PoetTable from "./PoetTable";
 import StageBlock from "./StageBlock";
 import FileUpload from "./FileUpload";
+import SignatureMark from "./SignatureMark";
 
 type Master = {
   requestors: { id: number; ext_id: string; name: string; email: string | null; department: string | null }[];
@@ -480,21 +481,12 @@ export default function InvoiceEditor({
                   ))}
                 </select>
 
-                {requestorSigUrl ? (
-                  <a
-                    href={requestorSigUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[12px] text-accent hover:underline"
-                  >
-                    Signature PDF attached
-                  </a>
-                ) : null}
+                <SignatureMark url={requestorSigUrl} name={signerName || null} />
 
                 {ownerCanEdit && (
                   <FileUpload
-                    label={requestorSigUrl ? "Replace signature (PDF)" : "Add signature (PDF)"}
-                    accept="application/pdf"
+                    label={requestorSigUrl ? "Replace signature image" : "Add signature image"}
+                    accept="image/png,image/jpeg,image/webp"
                     compact
                     onUpload={(fd) => uploadSignature(invoice.id, "requestor", fd)}
                   />
@@ -516,17 +508,8 @@ export default function InvoiceEditor({
               </>
             ) : (
               <>
+                <SignatureMark url={requestorSigUrl} name={user.fullName} />
                 <p className="font-serif italic text-[19px]">{user.fullName}</p>
-                {requestorSigUrl && (
-                  <a
-                    href={requestorSigUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[12px] text-accent hover:underline"
-                  >
-                    Signature PDF
-                  </a>
-                )}
               </>
             )}
           </div>

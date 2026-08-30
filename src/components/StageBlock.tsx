@@ -2,6 +2,9 @@
 
 import { useState } from "react";
 import FileUpload from "./FileUpload";
+import SignatureMark from "./SignatureMark";
+
+const SIG_ACCEPT = "image/png,image/jpeg,image/webp";
 
 export default function StageBlock({
   label, names, signed, signerName, signedAt, isTurn, canAct, pending,
@@ -41,18 +44,9 @@ export default function StageBlock({
 
       {signed ? (
         <>
+          <SignatureMark url={signatureUrl} name={signerName} />
           <p className="font-serif italic text-[19px]">{signerName}</p>
           <p className="text-[11.5px] text-ink-3 num">{signedAt}</p>
-          {signatureUrl && (
-            <a
-              href={signatureUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[12px] text-accent hover:underline"
-            >
-              Signature PDF
-            </a>
-          )}
         </>
       ) : !isTurn ? (
         <p className="text-[12px] text-ink-3">Awaiting earlier stages.</p>
@@ -69,21 +63,12 @@ export default function StageBlock({
             ))}
           </select>
 
-          {signatureUrl && (
-            <a
-              href={signatureUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-[12px] text-accent hover:underline"
-            >
-              Signature PDF attached
-            </a>
-          )}
+          <SignatureMark url={signatureUrl} name={name || null} />
 
           {/* Optional, and deliberately does not block Submit (spec section 8). */}
           <FileUpload
-            label={signatureUrl ? "Replace signature (PDF)" : "Add signature (PDF)"}
-            accept="application/pdf"
+            label={signatureUrl ? "Replace signature image" : "Add signature image"}
+            accept={SIG_ACCEPT}
             compact
             onUpload={onUploadSignature}
           />

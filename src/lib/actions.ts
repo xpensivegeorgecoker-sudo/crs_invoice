@@ -521,7 +521,9 @@ export async function removeDocument(invoiceId: string, documentId: string): Pro
 }
 
 /**
- * Attach a signed PDF to one approval step (spec section 8).
+ * Attach a signature image to one approval step (spec section 8, amended:
+ * a scanned/photographed signature image rather than a signed PDF, so it can
+ * render inline on the voucher and on the printed copy).
  *
  * The originator's own signature is stored as a stage row keyed 'requestor',
  * which sits outside the numbered approval chain.
@@ -529,6 +531,12 @@ export async function removeDocument(invoiceId: string, documentId: string): Pro
  * The upload stays optional - it does not block Submit, matching the
  * prototype. Making it mandatory is a business decision still open in the spec.
  */
+const SIG_TYPES: Record<string, string> = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/webp": "webp",
+};
+
 export async function uploadSignature(
   invoiceId: string,
   stage: StageKey,
@@ -539,13 +547,15 @@ export async function uploadSignature(
 
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
-    return { ok: false, error: "Choose a signature PDF." };
+    return { ok: false, error: "Choose a signature image." };
   }
-  if (file.type !== "application/pdf" && !file.name.toLowerCase().endsWith(".pdf")) {
-    return { ok: false, error: "The signature must be a PDF." };
+
+  const ext = SIG_TYPES[file.type];
+  if (!ext) {
+    return { ok: false, error: "The signature must be a PNG, JPEG or WebP image." };
   }
   if (file.size > MAX_SIG_BYTES) {
-    return { ok: false, error: "That PDF is larger than 2 MB. Attach a smaller copy." };
+    return { ok: false, error: "That image is larger than 2 MB. Attach a smaller copy." };
   }
 
   const { data: inv } = await db
@@ -567,10 +577,10 @@ export async function uploadSignature(
     }
   }
 
-  const path = `${invoiceId}/${stage}-${crypto.randomUUID()}.pdf`;
+  const path = `${invoiceId}/${stage}-${crypto.randomUUID()}.${ext}`;
   const { error: upErr } = await db.storage
     .from(SIG_BUCKET)
-    .upload(path, file, { contentType: "application/pdf", upsert: false });
+    .upload(path, file, { contentType: file.type, upsert: false });
   if (upErr) return { ok: false, error: upErr.message };
 
   // Replace any signature previously attached to this step.

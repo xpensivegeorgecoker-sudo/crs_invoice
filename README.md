@@ -115,14 +115,15 @@ Two private Supabase Storage buckets hold attachments:
 | Bucket | Holds | Limits |
 |---|---|---|
 | `invoice-documents` | Supporting documents (spec §9) | 10 MB, any type |
-| `signatures` | Signed PDFs per approval step (spec §8) | 2 MB, PDF only |
+| `signatures` | Signature images per approval step (spec §8) | 2 MB, PNG / JPEG / WebP |
 
 Neither is public. The browser never talks to storage directly — uploads go
 through server actions that check whose turn it is, and download links are
 short-lived signed URLs minted when the invoice page renders. Every stage in
 the chain can see the attachments, not just whoever uploaded them.
 
-Signatures are optional and do not block Submit, matching the prototype;
+Signatures are stored as images and render inline on the voucher and the
+printed copy. They are optional and do not block Submit, matching the prototype;
 §8 leaves "should this be mandatory?" open as a business decision.
 
 Run `node scripts/check-storage.mjs` to verify both buckets round-trip

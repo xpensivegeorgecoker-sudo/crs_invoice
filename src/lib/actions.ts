@@ -401,13 +401,29 @@ export async function sendPaymentAdvice(id: string, note: string): Promise<Resul
   const { data: lines } = await db.from("invoice_lines").select("*").eq("invoice_id", id);
   const total = invoiceTotal(inv.type as InvoiceType, (lines ?? []) as Line[]);
 
+  // Name the payment advice attachments in the message. The files themselves
+  // stay behind sign-in rather than riding along on the email.
+  const { data: adviceDocs } = await db
+    .from("invoice_documents")
+    .select("file_name")
+    .eq("invoice_id", id)
+    .eq("kind", "advice")
+    .order("uploaded_at");
+
+  const attachmentNote =
+    adviceDocs && adviceDocs.length > 0
+      ? `\nAttached document${adviceDocs.length === 1 ? "" : "s"}:\n` +
+        adviceDocs.map((d) => `  - ${d.file_name}`).join("\n") +
+        `\n(open the invoice to download)\n`
+      : "";
+
   const res = await sendMail({
     invoiceId: id,
     to,
     subject: `Payment advice: ${inv.finance_ref ?? "CRS payment"}`,
     body:
       `Payment advice for ${inv.finance_ref ?? "this payment"} (${cfg.label}).\n\n` +
-      `Amount: ${money(total)}\n\n${note || ""}\n\n` +
+      `Amount: ${money(total)}\n\n${note || ""}\n${attachmentNote}\n` +
       `Open it here: ${invoiceLink(await appUrl(), id)}`,
     kind: "payment_advice",
   });
@@ -449,8 +465,21 @@ function safeName(name: string): string {
     .slice(-120);
 }
 
-/** Requestor attaches supporting documents while the invoice is still open. */
-export async function uploadDocument(invoiceId: string, formData: FormData): Promise<Result> {
+export type DocumentKind = "support" | "advice";
+
+/**
+ * Attach a file to an invoice.
+ *
+ * 'support' - the requestor's supporting documents, while the invoice is still
+ *             open for editing (spec section 9).
+ * 'advice'  - Finance's payment-advice attachments (proof of payment, transfer
+ *             slip), which only make sense once the invoice has been routed.
+ */
+export async function uploadDocument(
+  invoiceId: string,
+  formData: FormData,
+  kind: DocumentKind = "support"
+): Promise<Result> {
   const user = await requireUser();
   const db = createAdminClient();
 
@@ -463,15 +492,28 @@ export async function uploadDocument(invoiceId: string, formData: FormData): Pro
   }
 
   const { data: inv } = await db
-    .from("invoices").select("id, state, created_by").eq("id", invoiceId).single();
+    .from("invoices").select("id, type, state, created_by").eq("id", invoiceId).single();
   if (!inv) return { ok: false, error: "Invoice not found." };
 
-  const editable = inv.state === "draft" || inv.state === "returned";
-  if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
-    return { ok: false, error: "Documents can only be attached while the invoice is with the requestor." };
+  if (kind === "advice") {
+    if (!TYPES[inv.type as InvoiceType].paymentAdvice) {
+      return { ok: false, error: "Payment advice does not apply to General Journal entries." };
+    }
+    if (!hasRole(user, "finance")) {
+      return { ok: false, error: "Only Finance can attach payment advice documents." };
+    }
+    if (inv.state !== "routed") {
+      return { ok: false, error: "Attach payment advice documents once the invoice has been fully approved." };
+    }
+  } else {
+    const editable = inv.state === "draft" || inv.state === "returned";
+    if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
+      return { ok: false, error: "Documents can only be attached while the invoice is with the requestor." };
+    }
   }
 
-  const path = `${invoiceId}/${crypto.randomUUID()}-${safeName(file.name)}`;
+  const folder = kind === "advice" ? "advice" : "support";
+  const path = `${invoiceId}/${folder}/${crypto.randomUUID()}-${safeName(file.name)}`;
   const { error: upErr } = await db.storage
     .from(DOCS_BUCKET)
     .upload(path, file, { contentType: file.type || "application/octet-stream", upsert: false });
@@ -484,13 +526,19 @@ export async function uploadDocument(invoiceId: string, formData: FormData): Pro
     size_bytes: file.size,
     content_type: file.type || null,
     uploaded_by: user.id,
+    kind,
   });
   if (error) {
     await db.storage.from(DOCS_BUCKET).remove([path]);
     return { ok: false, error: error.message };
   }
 
-  await log(invoiceId, user, "Document attached", file.name);
+  await log(
+    invoiceId,
+    user,
+    kind === "advice" ? "Payment advice document attached" : "Document attached",
+    file.name
+  );
   revalidatePath(`/invoices/${invoiceId}`);
   return { ok: true };
 }
@@ -500,16 +548,22 @@ export async function removeDocument(invoiceId: string, documentId: string): Pro
   const db = createAdminClient();
 
   const { data: doc } = await db
-    .from("invoice_documents").select("id, storage_path, file_name, invoice_id").eq("id", documentId).single();
+    .from("invoice_documents").select("id, storage_path, file_name, invoice_id, kind").eq("id", documentId).single();
   if (!doc || doc.invoice_id !== invoiceId) return { ok: false, error: "Document not found." };
 
   const { data: inv } = await db
     .from("invoices").select("state, created_by").eq("id", invoiceId).single();
   if (!inv) return { ok: false, error: "Invoice not found." };
 
-  const editable = inv.state === "draft" || inv.state === "returned";
-  if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
-    return { ok: false, error: "Documents can only be removed while the invoice is with the requestor." };
+  if (doc.kind === "advice") {
+    if (!hasRole(user, "finance")) {
+      return { ok: false, error: "Only Finance can remove payment advice documents." };
+    }
+  } else {
+    const editable = inv.state === "draft" || inv.state === "returned";
+    if (!editable || (inv.created_by !== user.id && !user.isAdmin)) {
+      return { ok: false, error: "Documents can only be removed while the invoice is with the requestor." };
+    }
   }
 
   await db.storage.from(DOCS_BUCKET).remove([doc.storage_path]);

@@ -49,7 +49,12 @@ export default async function InvoicePage({ params }: { params: Promise<{ id: st
       lines={lines.data ?? []}
       stages={stages.data ?? []}
       log={logRows.data ?? []}
-      documents={(docs.data ?? []).map((d) => ({ ...d, url: docUrls[d.storage_path] ?? null }))}
+      documents={(docs.data ?? [])
+        .filter((d) => d.kind !== "advice")
+        .map((d) => ({ ...d, url: docUrls[d.storage_path] ?? null }))}
+      adviceDocuments={(docs.data ?? [])
+        .filter((d) => d.kind === "advice")
+        .map((d) => ({ ...d, url: docUrls[d.storage_path] ?? null }))}
       signatureUrls={sigUrls}
       master={{
         requestors: requestors.data ?? [],

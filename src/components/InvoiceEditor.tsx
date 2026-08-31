@@ -36,8 +36,16 @@ type StageRow = {
 
 type LogRow = { id: number; at: string; actor: string; action: string; detail: string | null };
 
+type Attachment = {
+  id: string;
+  file_name: string;
+  size_bytes: number | null;
+  url: string | null;
+};
+
 export default function InvoiceEditor({
-  user, invoice, type, lines: initialLines, stages, log, documents, signatureUrls, master,
+  user, invoice, type, lines: initialLines, stages, log,
+  documents, adviceDocuments, signatureUrls, master,
 }: {
   user: { id: string; fullName: string; roles: StageKey[]; isAdmin: boolean };
   invoice: Record<string, any>;
@@ -45,7 +53,8 @@ export default function InvoiceEditor({
   lines: Line[];
   stages: StageRow[];
   log: LogRow[];
-  documents: { id: string; file_name: string; size_bytes: number | null; url: string | null }[];
+  documents: Attachment[];
+  adviceDocuments: Attachment[];
   signatureUrls: Record<string, string>;
   master: Master;
 }) {
@@ -90,6 +99,39 @@ export default function InvoiceEditor({
       balanced: isBalanced(lines),
     };
   }, [lines, type, header.liq_type, header.cash_advance_taken]);
+
+  /** Chip list shared by the supporting documents panel and the payment advice. */
+  const attachmentChips = (docs: Attachment[], canRemove: boolean) => (
+    <ul className="flex flex-wrap gap-2">
+      {docs.map((d) => (
+        <li
+          key={d.id}
+          className="flex items-center gap-2 text-[12px] bg-surface-2 border border-line rounded-full pl-3 pr-1.5 py-1"
+        >
+          {d.url ? (
+            <a href={d.url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+              {d.file_name}
+            </a>
+          ) : (
+            <span>{d.file_name}</span>
+          )}
+          {d.size_bytes ? (
+            <span className="text-ink-3 num">{Math.max(1, Math.round(d.size_bytes / 1024))} KB</span>
+          ) : null}
+          {canRemove && (
+            <button
+              className="text-ink-3 hover:text-red text-sm leading-none px-1 no-print"
+              title={`Remove ${d.file_name}`}
+              disabled={pending}
+              onClick={() => run(() => removeDocument(invoice.id, d.id), "Document removed.")}
+            >
+              ×
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
 
   // The originator's signature lives in a stage row keyed 'requestor'.
   const requestorSigPath = stages.find((s) => s.stage === "requestor")?.signature_path ?? null;
@@ -397,46 +439,9 @@ export default function InvoiceEditor({
           <p className="eyebrow">Attached documents</p>
 
           {documents.length === 0 ? (
-            <p className="text-[12.5px] text-ink-3">
-              No documents attached yet.
-            </p>
+            <p className="text-[12.5px] text-ink-3">No documents attached yet.</p>
           ) : (
-            <ul className="flex flex-wrap gap-2">
-              {documents.map((d) => (
-                <li
-                  key={d.id}
-                  className="flex items-center gap-2 text-[12px] bg-surface-2 border border-line rounded-full pl-3 pr-1.5 py-1"
-                >
-                  {d.url ? (
-                    <a
-                      href={d.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-accent hover:underline"
-                    >
-                      {d.file_name}
-                    </a>
-                  ) : (
-                    <span>{d.file_name}</span>
-                  )}
-                  {d.size_bytes ? (
-                    <span className="text-ink-3 num">{Math.max(1, Math.round(d.size_bytes / 1024))} KB</span>
-                  ) : null}
-                  {ownerCanEdit && (
-                    <button
-                      className="text-ink-3 hover:text-red text-sm leading-none px-1 no-print"
-                      title={`Remove ${d.file_name}`}
-                      disabled={pending}
-                      onClick={() =>
-                        run(() => removeDocument(invoice.id, d.id), "Document removed.")
-                      }
-                    >
-                      ×
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ul>
+            attachmentChips(documents, ownerCanEdit)
           )}
 
           {ownerCanEdit && (
@@ -601,7 +606,29 @@ export default function InvoiceEditor({
                   onChange={(e) => setAdvice(e.target.value)}
                   placeholder="Note to include with the payment advice."
                 />
-                <div className="flex items-center gap-3 mt-2 flex-wrap no-print">
+
+                {/* Proof of payment, transfer slip, remittance confirmation. */}
+                <div className="mt-3 flex flex-col gap-2">
+                  <label>Attached document</label>
+                  {adviceDocuments.length === 0 ? (
+                    <p className="text-[12.5px] text-ink-3">
+                      {hasRole("finance")
+                        ? "Attach proof of payment or a transfer slip to send with this advice."
+                        : "No document attached."}
+                    </p>
+                  ) : (
+                    attachmentChips(adviceDocuments, hasRole("finance"))
+                  )}
+                  {hasRole("finance") && invoice.state === "routed" && (
+                    <FileUpload
+                      label="+ Attach document"
+                      compact
+                      onUpload={(fd) => uploadDocument(invoice.id, fd, "advice")}
+                    />
+                  )}
+                </div>
+
+                <div className="flex items-center gap-3 mt-3 flex-wrap no-print">
                   <button
                     className="btn"
                     disabled={!hasRole("finance") || pending}

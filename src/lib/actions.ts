@@ -403,12 +403,14 @@ export async function sendPaymentAdvice(id: string, note: string): Promise<Resul
 
   // Name the payment advice attachments in the message. The files themselves
   // stay behind sign-in rather than riding along on the email.
+  // Tolerates migration 0003 not being applied yet: no column, no attachments.
   const { data: adviceDocs } = await db
     .from("invoice_documents")
-    .select("file_name")
+    .select("file_name, kind")
     .eq("invoice_id", id)
     .eq("kind", "advice")
-    .order("uploaded_at");
+    .order("uploaded_at")
+    .then((r) => (r.error ? { data: null } : r));
 
   const attachmentNote =
     adviceDocs && adviceDocs.length > 0
@@ -519,17 +521,28 @@ export async function uploadDocument(
     .upload(path, file, { contentType: file.type || "application/octet-stream", upsert: false });
   if (upErr) return { ok: false, error: upErr.message };
 
-  const { error } = await db.from("invoice_documents").insert({
+  // 'kind' is only written for advice documents, so supporting documents keep
+  // working on a database where migration 0003 has not been applied yet.
+  const row: Record<string, unknown> = {
     invoice_id: invoiceId,
     file_name: file.name,
     storage_path: path,
     size_bytes: file.size,
     content_type: file.type || null,
     uploaded_by: user.id,
-    kind,
-  });
+  };
+  if (kind === "advice") row.kind = "advice";
+
+  const { error } = await db.from("invoice_documents").insert(row);
   if (error) {
     await db.storage.from(DOCS_BUCKET).remove([path]);
+    if (/column .*kind.* does not exist|'kind' column/i.test(error.message)) {
+      return {
+        ok: false,
+        error:
+          "The database is missing the payment advice column. Run supabase/migrations/0003_advice_documents.sql in the Supabase SQL editor, then try again.",
+      };
+    }
     return { ok: false, error: error.message };
   }
 
